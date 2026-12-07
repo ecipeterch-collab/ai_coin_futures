@@ -1,0 +1,17 @@
+[Unit]
+Description=AI Coin futures bot (Binance USDT-M)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/apps/ai_coin_futures
+Environment=TZ=Asia/Seoul
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/home/ubuntu/apps/ai_coin_futures/.venv/bin/python main.py run
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

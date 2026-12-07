@@ -1,0 +1,170 @@
+"""Binance USDT-M futures bot CLI.
+
+    python main.py price              # no keys needed
+    python main.py klines --limit 5   # no keys needed
+    python main.py signal             # no keys needed
+    python main.py balance            # keys needed
+    python main.py run                # keys needed (paper unless DRY_RUN=false)
+    python main.py close              # keys needed: cancel orders + flatten
+    python main.py status             # runner status file (no keys, no ccxt)
+    python main.py pause|resume       # pause new entries (no keys, no ccxt)
+    python main.py flatten            # ask runner to close position (no keys, no ccxt)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from config import Settings  # noqa: E402
+from exchange import FuturesClient  # noqa: E402
+from runner import FuturesRunner  # noqa: E402
+from strategy import generate_signal  # noqa: E402
+from weblink import read_pause, read_status, write_command, write_pause  # noqa: E402
+
+
+def cmd_price(client: FuturesClient, settings: Settings) -> None:
+    print(f"\n[{settings.symbol}] mark: {client.mark_price():,.1f} USDT\n")
+
+
+def cmd_klines(client: FuturesClient, settings: Settings, limit: int) -> None:
+    klines = client.klines(limit=limit)
+    print(f"\n=== {settings.symbol} {settings.timeframe} x{len(klines)} ===")
+    for k in klines[-5:]:
+        print(f"{k['close']:>12,.1f}  H {k['high']:>12,.1f}  L {k['low']:>12,.1f}")
+    print()
+
+
+def cmd_signal(client: FuturesClient, settings: Settings) -> None:
+    klines = client.klines(limit=settings.ema_slow + 10)
+    sig = generate_signal(
+        [k["close"] for k in klines],
+        [k["high"] for k in klines],
+        [k["low"] for k in klines],
+        ema_fast=settings.ema_fast,
+        ema_slow=settings.ema_slow,
+        rsi_period=settings.rsi_period,
+        atr_period=settings.atr_period,
+        stop_mult=settings.stop_atr_mult,
+        tp_mult=settings.tp_atr_mult,
+    )
+    if sig is None:
+        print("데이터 부족")
+        return
+    print(f"\n=== signal: {sig.side.upper()} ===")
+    print(f"price {sig.price:,.1f}  ATR {sig.atr:,.1f}  RSI {sig.rsi:.1f}")
+    print(f"stop {sig.stop_dist:,.1f}  tp {sig.tp_dist:,.1f}")
+    print(f"reason: {sig.reason}\n")
+
+
+def cmd_balance(client: FuturesClient) -> None:
+    print(f"\nequity: {client.equity_usdt():,.2f} USDT")
+    pos = client.get_position()
+    if pos is None:
+        print("position: none\n")
+    else:
+        print(
+            f"position: {pos['side']} {pos['contracts']} @ {pos['entry_price']:,.1f} "
+            f"uPnL {pos['unrealized_pnl']:+.2f}\n"
+        )
+
+
+def cmd_close(client: FuturesClient, settings: Settings) -> None:
+    try:
+        client.cancel_orders()
+        print("open orders cancelled")
+    except Exception as exc:
+        print(f"cancel failed: {exc}")
+    pos = client.get_position()
+    if pos is None:
+        print("no position")
+        return
+    client.market_close(settings.symbol, pos["side"], pos["contracts"])
+    print(f"closed {pos['side']} {pos['contracts']}")
+
+
+def cmd_status(settings: Settings) -> None:
+    data = read_status(settings.data_dir)
+    if data is None:
+        print("runner not running (no status file)")
+        return
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def cmd_pause(settings: Settings) -> None:
+    write_pause(settings.data_dir, True)
+    print("paused: runner takes no new entries (open position still managed)")
+
+
+def cmd_resume(settings: Settings) -> None:
+    write_pause(settings.data_dir, False)
+    print("resumed")
+
+
+def cmd_flatten(settings: Settings) -> None:
+    if read_pause(settings.data_dir):
+        print("note: runner is paused, flatten still executes")
+    write_command(settings.data_dir, "flatten")
+    print("flatten requested: runner closes the position next cycle")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Binance futures bot (testnet-first)")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("price", help="mark price (no keys)")
+    sub.add_parser("balance", help="equity + position (keys)")
+    sub.add_parser("signal", help="current strategy signal (no keys)")
+    sub.add_parser("run", help="start the trade loop (keys)")
+    sub.add_parser("close", help="cancel all + flatten position (keys)")
+    sub.add_parser("status", help="runner status file (no keys, no ccxt)")
+    sub.add_parser("pause", help="pause new entries (no keys, no ccxt)")
+    sub.add_parser("resume", help="resume entries (no keys, no ccxt)")
+    sub.add_parser("flatten", help="ask runner to flatten (no keys, no ccxt)")
+    klines_parser = sub.add_parser("klines", help="recent candles (no keys)")
+    klines_parser.add_argument("--limit", type=int, default=30)
+    args = parser.parse_args()
+
+    needs_keys = args.command in ("balance", "run", "close")
+    try:
+        settings = Settings.from_env(ROOT, require_keys=needs_keys)
+    except ValueError as exc:
+        print(f"오류: {exc}")
+        sys.exit(1)
+
+    if args.command == "run":
+        FuturesRunner(settings).run_forever()
+        return
+    if args.command == "status":
+        cmd_status(settings)
+        return
+    if args.command == "pause":
+        cmd_pause(settings)
+        return
+    if args.command == "resume":
+        cmd_resume(settings)
+        return
+    if args.command == "flatten":
+        cmd_flatten(settings)
+        return
+
+    client = FuturesClient(settings)
+    if args.command == "price":
+        cmd_price(client, settings)
+    elif args.command == "balance":
+        cmd_balance(client)
+    elif args.command == "signal":
+        cmd_signal(client, settings)
+    elif args.command == "klines":
+        cmd_klines(client, settings, args.limit)
+    elif args.command == "close":
+        cmd_close(client, settings)
+
+
+if __name__ == "__main__":
+    main()

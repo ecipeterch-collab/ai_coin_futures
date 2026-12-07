@@ -1,0 +1,373 @@
+"""Poll loop: EMA-cross entries, ATR stop/TP exits, daily-loss halt.
+
+One position at a time (v1). In dry-run mode everything is simulated:
+no orders reach the exchange, but exits are still managed virtually so the
+journal shows what would have happened.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from datetime import date, datetime
+
+from exchange import FuturesClient
+from journal import Journal
+from notifier import Notifier
+from risk import daily_halted, position_qty
+from strategy import FuturesSignal, generate_signal
+from weblink import read_pause, take_command, write_status
+
+
+@dataclass
+class OpenTrade:
+    side: str  # "long" | "short"
+    qty: float
+    entry: float
+    stop: float
+    tp: float
+    atr: float
+
+
+class FuturesRunner:
+    def __init__(self, settings, client=None, journal=None, notifier=None) -> None:
+        self.s = settings
+        self.client = client or FuturesClient(settings)
+        self.journal = journal or Journal(settings.journal_path)
+        self.notify = notifier or Notifier.from_settings(settings)
+        self.trade: OpenTrade | None = None
+        self.day: date = date.today()
+        self.day_start_equity: float | None = None
+        self.halted_notified = False
+        self._last_mark: float | None = None
+
+    # -- helpers ------------------------------------------------------
+
+    def _ensure_day(self) -> None:
+        today = date.today()
+        if today != self.day or self.day_start_equity is None:
+            self.day = today
+            self.halted_notified = False
+            try:
+                self.day_start_equity = self.client.equity_usdt()
+            except Exception:
+                if self.day_start_equity is None:
+                    self.day_start_equity = 0.0
+
+    def _live_position(self):
+        if self.s.dry_run:
+            if self.trade is None:
+                return None
+            return {"side": self.trade.side, "contracts": self.trade.qty, "entry_price": self.trade.entry}
+        try:
+            return self.client.get_position()
+        except Exception as exc:
+            return {"error": str(exc)}
+
+    def _signal(self) -> FuturesSignal | None:
+        klines = self.client.klines(limit=self.s.ema_slow + 10)
+        closes = [k["close"] for k in klines]
+        highs = [k["high"] for k in klines]
+        lows = [k["low"] for k in klines]
+        return generate_signal(
+            closes,
+            highs,
+            lows,
+            ema_fast=self.s.ema_fast,
+            ema_slow=self.s.ema_slow,
+            rsi_period=self.s.rsi_period,
+            atr_period=self.s.atr_period,
+            stop_mult=self.s.stop_atr_mult,
+            tp_mult=self.s.tp_atr_mult,
+        )
+
+    def _data_dir(self):
+        return self.journal.path.parent
+
+    def _paused(self) -> bool:
+        try:
+            return read_pause(self._data_dir())
+        except Exception:
+            return False
+
+    def _poll_command(self) -> str | None:
+        """Execute a one-shot web command (flatten). None = nothing pending."""
+        try:
+            cmd = take_command(self._data_dir())
+        except Exception:
+            return None
+        if not cmd:
+            return None
+        if self.trade is None:
+            self.journal.log("cmd", action="flatten", result="no-position")
+            return "cmd: flatten (no position)"
+        try:
+            price = self.client.mark_price()
+        except Exception as exc:
+            return f"cmd: flatten failed ({exc})"
+        out = self._close_now(price, "manual-flatten")
+        self.journal.log("cmd", action="flatten", result="closed")
+        return f"cmd: {out}"
+
+    def _write_status(self, result: str, error: str | None) -> None:
+        """Best-effort snapshot for the web dashboard. Never raises."""
+        s = self.s
+        try:
+            paused = read_pause(self._data_dir())
+        except Exception:
+            paused = False
+        try:
+            equity = self.client.equity_usdt()
+        except Exception:
+            equity = None
+        position = None
+        if self.trade is not None:
+            if s.dry_run:
+                mark = self._last_mark
+                upnl = None
+                if mark:
+                    upnl = (mark - self.trade.entry) * self.trade.qty
+                    if self.trade.side == "short":
+                        upnl = -upnl
+                position = {
+                    "side": self.trade.side,
+                    "contracts": self.trade.qty,
+                    "entry_price": self.trade.entry,
+                    "mark_price": mark,
+                    "unrealized_pnl": round(upnl, 4) if upnl is not None else None,
+                    "stop": self.trade.stop,
+                    "tp": self.trade.tp,
+                }
+            else:
+                try:
+                    live = self.client.get_position()
+                except Exception:
+                    live = None
+                if live:
+                    position = {
+                        "side": live.get("side"),
+                        "contracts": live.get("contracts"),
+                        "entry_price": live.get("entry_price"),
+                        "mark_price": live.get("mark_price"),
+                        "unrealized_pnl": live.get("unrealized_pnl"),
+                        "stop": self.trade.stop,
+                        "tp": self.trade.tp,
+                    }
+        try:
+            realized = round(self.journal.realized_today(self.day), 4)
+        except Exception:
+            realized = None
+        halted = False
+        if self.day_start_equity:
+            try:
+                halted = daily_halted(
+                    realized_today_usdt=self.journal.realized_today(self.day),
+                    day_start_equity=self.day_start_equity,
+                    stop_pct=s.daily_loss_stop_pct,
+                )
+            except Exception:
+                halted = False
+        payload = {
+            "updated_at": datetime.now().isoformat(timespec="seconds"),
+            "mode": "dry-run" if s.dry_run else ("testnet" if s.testnet else "live"),
+            "symbol": s.symbol,
+            "timeframe": s.timeframe,
+            "leverage": s.leverage,
+            "dry_run": s.dry_run,
+            "testnet": s.testnet,
+            "paused": paused,
+            "halted": halted,
+            "equity_usdt": equity,
+            "position": position,
+            "realized_today_usdt": realized,
+            "last_result": result,
+            "error": error,
+        }
+        try:
+            write_status(self._data_dir(), payload)
+        except Exception:
+            pass
+
+    def _close_now(self, price: float, reason: str) -> str:
+        trade = self.trade
+        assert trade is not None
+        if trade.side == "long":
+            pnl = (price - trade.entry) * trade.qty
+        else:
+            pnl = (trade.entry - price) * trade.qty
+        if self.s.dry_run:
+            self.journal.log(
+                "close", dry_run=True, side=trade.side, qty=trade.qty,
+                entry=trade.entry, exit=price, pnl_usdt=round(pnl, 4), reason=reason,
+            )
+        else:
+            try:
+                self.client.cancel_orders()
+            except Exception:
+                pass
+            self.client.market_close(self.s.symbol, trade.side, trade.qty)
+            self.journal.log(
+                "close", side=trade.side, qty=trade.qty,
+                entry=trade.entry, exit=price, pnl_usdt=round(pnl, 4), reason=reason,
+            )
+        self.trade = None
+        self.notify.send(f"[futures] close {trade.side} {reason} {pnl:+.2f} USDT")
+        return f"closed {trade.side} ({reason}) {pnl:+.2f} USDT"
+
+    # -- main step ----------------------------------------------------
+
+    def step(self) -> str:
+        """One poll cycle. Records a status snapshot for the web dashboard."""
+        try:
+            result = self._step()
+        except Exception as exc:
+            self._write_status(f"error: {exc}", error=str(exc)[:300])
+            raise
+        self._write_status(result, error=None)
+        return result
+
+    def _step(self) -> str:
+        s = self.s
+        self._ensure_day()
+
+        cmd_result = self._poll_command()
+        if cmd_result is not None:
+            return cmd_result
+
+        pos = self._live_position()
+        if isinstance(pos, dict) and "error" in pos:
+            return f"wait: {pos['error']}"
+
+        if self.day_start_equity and daily_halted(
+            realized_today_usdt=self.journal.realized_today(self.day),
+            day_start_equity=self.day_start_equity,
+            stop_pct=s.daily_loss_stop_pct,
+        ):
+            if self.trade is not None:
+                price = self.client.mark_price()
+                return self._close_now(price, "daily-halt") + " [HALTED]"
+            if not self.halted_notified:
+                self.halted_notified = True
+                self.notify.send("[futures] daily loss stop hit, no new entries today")
+            return "halted: daily loss stop"
+
+        try:
+            sig = self._signal()
+        except Exception as exc:
+            return f"wait: signal failed: {exc}"
+        if sig is None:
+            return "wait: insufficient candles"
+        price = self.client.mark_price()
+        self._last_mark = price
+
+        # Adopt an exchange position we did not open (e.g. after restart).
+        if pos is not None and self.trade is None and not s.dry_run:
+            side = pos.get("side")
+            if side not in ("long", "short"):
+                return "wait: unknown position side"
+            entry = float(pos.get("entry_price") or price)
+            if side == "long":
+                stop, tp = entry - sig.stop_dist, entry + sig.tp_dist
+            else:
+                stop, tp = entry + sig.stop_dist, entry - sig.tp_dist
+            self.trade = OpenTrade(side, float(pos["contracts"]), entry, stop, tp, sig.atr)
+            self.journal.log("adopt", side=side, qty=self.trade.qty, entry=entry)
+            return f"adopted {side} @ {entry}"
+
+        # Position vanished on the exchange (e.g. disaster stop filled).
+        if pos is None and self.trade is not None and not s.dry_run:
+            trade = self.trade
+            self.trade = None
+            self.journal.log("close", side=trade.side, qty=trade.qty, entry=trade.entry, exit=price, reason="external")
+            self.notify.send(f"[futures] position gone on exchange ({trade.side}), tracking cleared")
+            return "externally closed"
+
+        if self.trade is not None:
+            return self._manage(price, sig)
+        if self._paused():
+            return "paused: no new entries"
+        if sig.side == "flat":
+            return f"flat: {sig.reason}"
+        return self._enter(price, sig)
+
+    def _manage(self, price: float, sig: FuturesSignal) -> str:
+        trade = self.trade
+        assert trade is not None
+        if trade.side == "long":
+            if price <= trade.stop:
+                return self._close_now(price, "stop")
+            if price >= trade.tp:
+                return self._close_now(price, "take-profit")
+            if sig.side == "short":
+                return self._close_now(price, "flip") + " (short next cycle)"
+            return f"holding long {trade.qty} @ {trade.entry} (stop {trade.stop:.1f} / tp {trade.tp:.1f})"
+        if price >= trade.stop:
+            return self._close_now(price, "stop")
+        if price <= trade.tp:
+            return self._close_now(price, "take-profit")
+        if sig.side == "long":
+            return self._close_now(price, "flip") + " (long next cycle)"
+        return f"holding short {trade.qty} @ {trade.entry} (stop {trade.stop:.1f} / tp {trade.tp:.1f})"
+
+    def _enter(self, price: float, sig: FuturesSignal) -> str:
+        s = self.s
+        equity = self.client.equity_usdt()
+        qty = position_qty(
+            equity_usdt=equity,
+            risk_pct=s.risk_pct,
+            stop_dist=sig.stop_dist,
+            mark_price=price,
+            leverage=s.leverage,
+        )
+        try:
+            qty = self.client.round_qty(s.symbol, qty)
+        except Exception:
+            pass
+        if qty <= 0:
+            return "skip: position size rounds to zero"
+        if sig.side == "long":
+            stop, tp = price - sig.stop_dist, price + sig.tp_dist
+        else:
+            stop, tp = price + sig.stop_dist, price - sig.tp_dist
+        if s.dry_run:
+            self.trade = OpenTrade(sig.side, qty, price, stop, tp, sig.atr)
+            self.journal.log(
+                "open", dry_run=True, side=sig.side, qty=qty, entry=price,
+                stop=stop, tp=tp, reason=sig.reason,
+            )
+            return f"dry-open {sig.side} {qty} @ {price} ({sig.reason})"
+        self.client.market_entry(s.symbol, sig.side, qty)
+        try:
+            disaster = price - sig.atr * s.disaster_atr_mult if sig.side == "long" else price + sig.atr * s.disaster_atr_mult
+            self.client.place_disaster_stop(s.symbol, sig.side, qty, disaster)
+        except Exception as exc:
+            self.journal.log("warn", detail=f"disaster stop failed: {exc}")
+        self.trade = OpenTrade(sig.side, qty, price, stop, tp, sig.atr)
+        self.journal.log(
+            "open", side=sig.side, qty=qty, entry=price,
+            stop=stop, tp=tp, reason=sig.reason,
+        )
+        self.notify.send(f"[futures] open {sig.side} {qty} @ {price} ({sig.reason})")
+        return f"opened {sig.side} {qty} @ {price} ({sig.reason})"
+
+    # -- loop ----------------------------------------------------------
+
+    def run_forever(self) -> None:
+        s = self.s
+        if not s.dry_run:
+            self.client.setup_margin()
+        mode = "DRY-RUN" if s.dry_run else ("TESTNET" if s.testnet else "LIVE")
+        print(f"futures bot start [{mode}] {s.symbol} {s.timeframe} x{s.leverage} (Ctrl+C to stop)")
+        self.notify.send(f"[futures] bot start [{mode}] {s.symbol} {s.timeframe} x{s.leverage}")
+        try:
+            while True:
+                try:
+                    print(f"[{date.today().isoformat()}] {self.step()}", flush=True)
+                except KeyboardInterrupt:
+                    raise
+                except Exception as exc:  # never let one bad cycle kill the loop
+                    print(f"cycle error: {exc}", flush=True)
+                    self.journal.log("error", detail=str(exc)[:300])
+                time.sleep(s.poll_sec)
+        except KeyboardInterrupt:
+            print("bot stopped")
