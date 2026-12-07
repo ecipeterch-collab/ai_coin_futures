@@ -198,3 +198,18 @@ def test_weblink_file_roundtrip(tmp_path):
 def test_pause_file_survives_binary_garbage(tmp_path):
     (tmp_path / PAUSE_FILENAME).write_text("\x00\x01", encoding="utf-8")
     assert read_pause(tmp_path) is False
+
+
+def test_dry_run_needs_no_private_endpoints(tmp_path):
+    """Paper mode works even with dead exchange auth (futures testnet ban)."""
+
+    class NoAuthClient(FakeClient):
+        def equity_usdt(self):
+            raise RuntimeError("testnet/sandbox not supported")
+
+    client = NoAuthClient()
+    runner = _runner(tmp_path, client, dry_run=True)
+    msg = runner.step()
+    assert runner.trade is not None
+    assert "dry-open" in msg
+    assert read_status(tmp_path)["equity_usdt"] == 10000.0

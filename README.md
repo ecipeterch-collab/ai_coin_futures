@@ -20,7 +20,7 @@ after -3% realized loss (default).
 cd C:\Muse\ai_coin_futures
 pip install -r requirements.txt
 copy .env.example .env
-# .env에 테스트넷 키 입력: https://testnet.binancefuture.com
+# DRY_RUN=true 그대로 두면 키 없이 모의 가동 (선물 테스트넷은 바이낸스/ccxt가 폐지함)
 ```
 
 ## Commands
@@ -97,7 +97,7 @@ cd ai_coin_futures
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 cp .env.example .env
-# .env에 테스트넷 키 입력: https://testnet.binancefuture.com
+# DRY_RUN=true면 키 없이 모의 가동. 실전 전환 시 실전 키 입력 (선물 테스트넷은 폐지됨)
 sudo cp deploy/futures-bot.service /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now futures-bot

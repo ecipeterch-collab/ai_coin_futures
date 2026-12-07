@@ -56,6 +56,7 @@ class Settings:
     api_secret: str = ""
     testnet: bool = True
     dry_run: bool = True
+    dry_start_equity: float = 10000.0
     symbol: str = "BTC/USDT:USDT"
     timeframe: str = "1h"
     leverage: int = 3
@@ -95,6 +96,7 @@ class Settings:
             api_secret=api_secret,
             testnet=_bool("TESTNET", True),
             dry_run=_bool("DRY_RUN", True),
+            dry_start_equity=_float("DRY_START_EQUITY", 10000.0),
             symbol=_get("SYMBOL", "BTC/USDT:USDT"),
             timeframe=_get("TIMEFRAME", "1h"),
             leverage=_int("LEVERAGE", 3),

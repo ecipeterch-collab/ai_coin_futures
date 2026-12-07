@@ -48,11 +48,15 @@ class FuturesRunner:
         if today != self.day or self.day_start_equity is None:
             self.day = today
             self.halted_notified = False
-            try:
-                self.day_start_equity = self.client.equity_usdt()
-            except Exception:
-                if self.day_start_equity is None:
-                    self.day_start_equity = 0.0
+            if self.s.dry_run:
+                # Paper mode needs no exchange auth (futures testnet is dead).
+                self.day_start_equity = self.s.dry_start_equity
+            else:
+                try:
+                    self.day_start_equity = self.client.equity_usdt()
+                except Exception:
+                    if self.day_start_equity is None:
+                        self.day_start_equity = 0.0
 
     def _live_position(self):
         if self.s.dry_run:
@@ -116,10 +120,13 @@ class FuturesRunner:
             paused = read_pause(self._data_dir())
         except Exception:
             paused = False
-        try:
-            equity = self.client.equity_usdt()
-        except Exception:
-            equity = None
+        if s.dry_run:
+            equity = s.dry_start_equity
+        else:
+            try:
+                equity = self.client.equity_usdt()
+            except Exception:
+                equity = None
         position = None
         if self.trade is not None:
             if s.dry_run:
@@ -311,7 +318,10 @@ class FuturesRunner:
 
     def _enter(self, price: float, sig: FuturesSignal) -> str:
         s = self.s
-        equity = self.client.equity_usdt()
+        if s.dry_run:
+            equity = s.dry_start_equity
+        else:
+            equity = self.client.equity_usdt()
         qty = position_qty(
             equity_usdt=equity,
             risk_pct=s.risk_pct,
