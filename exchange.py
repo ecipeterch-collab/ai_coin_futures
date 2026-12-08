@@ -27,7 +27,10 @@ class FuturesClient:
                 "options": {"defaultType": "future"},
             }
         )
-        if settings.testnet:
+        # Dry-run uses public endpoints only, so it reads live market data:
+        # the legacy futures testnet was migrated to demo trading and its
+        # old hosts are unreliable. Only real order flow uses sandbox mode.
+        if settings.testnet and not settings.dry_run:
             self.ex.set_sandbox_mode(True)
         self.ex.load_markets()
 

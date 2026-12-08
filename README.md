@@ -14,6 +14,10 @@ Every live entry also places an exchange-side disaster stop-market so a dead
 bot still has protection. The loop additionally halts new entries for the day
 after -3% realized loss (default).
 
+Dry-run reads live public market data and needs no API keys. (The legacy
+futures testnet was migrated to Binance demo trading, so paper mode no longer
+touches testnet hosts.)
+
 ## Setup
 
 ```powershell
@@ -30,7 +34,7 @@ python main.py price            # no keys needed
 python main.py klines --limit 5 # no keys needed
 python main.py signal           # no keys needed
 python main.py balance          # keys needed
-python main.py run              # keys needed
+python main.py run              # no keys in DRY_RUN=true (live public data)
 python main.py close            # keys needed: cancel all + flatten
 python -m pytest tests/ -q      # unit tests (no network, no keys)
 ```

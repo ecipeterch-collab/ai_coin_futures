@@ -50,6 +50,15 @@ def _float(name: str, default: float) -> float:
         return default
 
 
+def keys_required(command: str, settings: "Settings") -> bool:
+    """Whether `command` touches private endpoints (dry-run `run` doesn't)."""
+    if command in ("balance", "close"):
+        return True
+    if command == "run":
+        return not settings.dry_run
+    return False
+
+
 @dataclass(frozen=True)
 class Settings:
     api_key: str = ""

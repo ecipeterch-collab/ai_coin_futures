@@ -4,7 +4,7 @@
     python main.py klines --limit 5   # no keys needed
     python main.py signal             # no keys needed
     python main.py balance            # keys needed
-    python main.py run                # keys needed (paper unless DRY_RUN=false)
+    python main.py run                # no keys in DRY_RUN=true (live public data)
     python main.py close              # keys needed: cancel orders + flatten
     python main.py status             # runner status file (no keys, no ccxt)
     python main.py pause|resume       # pause new entries (no keys, no ccxt)
@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from config import Settings  # noqa: E402
+from config import Settings, keys_required  # noqa: E402
 from exchange import FuturesClient  # noqa: E402
 from runner import FuturesRunner  # noqa: E402
 from strategy import generate_signal  # noqa: E402
@@ -120,7 +120,7 @@ def main() -> None:
     sub.add_parser("price", help="mark price (no keys)")
     sub.add_parser("balance", help="equity + position (keys)")
     sub.add_parser("signal", help="current strategy signal (no keys)")
-    sub.add_parser("run", help="start the trade loop (keys)")
+    sub.add_parser("run", help="start the trade loop (no keys in dry-run)")
     sub.add_parser("close", help="cancel all + flatten position (keys)")
     sub.add_parser("status", help="runner status file (no keys, no ccxt)")
     sub.add_parser("pause", help="pause new entries (no keys, no ccxt)")
@@ -130,11 +130,11 @@ def main() -> None:
     klines_parser.add_argument("--limit", type=int, default=30)
     args = parser.parse_args()
 
-    needs_keys = args.command in ("balance", "run", "close")
-    try:
-        settings = Settings.from_env(ROOT, require_keys=needs_keys)
-    except ValueError as exc:
-        print(f"오류: {exc}")
+    settings = Settings.from_env(ROOT)
+    if keys_required(args.command, settings) and (
+        not settings.api_key or not settings.api_secret
+    ):
+        print("오류: BINANCE_API_KEY / BINANCE_API_SECRET이 .env에 필요합니다.")
         sys.exit(1)
 
     if args.command == "run":
