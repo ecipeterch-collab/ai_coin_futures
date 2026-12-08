@@ -27,7 +27,7 @@ class FakeClient:
         self.position = None
         self.orders = []
 
-    def klines(self, limit=120):
+    def klines(self, symbol=None, limit=120):
         return [
             {"ts": i, "open": c, "high": c + 1.0, "low": c - 1.0, "close": c, "volume": 1.0}
             for i, c in enumerate(self.closes[-limit:])
@@ -63,8 +63,14 @@ class FakeClient:
         return []
 
 
+BTC = "BTC/USDT:USDT"
+
+
 def _settings(**over):
-    kw = dict(ema_fast=3, ema_slow=5, rsi_period=3, atr_period=3, dry_run=False)
+    kw = dict(
+        ema_fast=3, ema_slow=5, rsi_period=3, atr_period=3, dry_run=False,
+        symbols=(BTC,),
+    )
     kw.update(over)
     return Settings(**kw)
 
@@ -78,7 +84,7 @@ def test_pause_blocks_new_entries(tmp_path):
     runner = _runner(tmp_path, client)
     write_pause(tmp_path, True)
     msg = runner.step()
-    assert runner.trade is None
+    assert runner.trades == {}
     assert client.orders == []
     assert "paused" in msg
 
@@ -90,7 +96,7 @@ def test_resume_allows_entries(tmp_path):
     assert "paused" in runner.step()
     write_pause(tmp_path, False)
     msg = runner.step()
-    assert runner.trade is not None
+    assert BTC in runner.trades
     assert "opened long" in msg
 
 
@@ -98,11 +104,11 @@ def test_pause_keeps_managing_position(tmp_path):
     client = FakeClient()
     runner = _runner(tmp_path, client)
     runner.step()
-    assert runner.trade is not None
+    assert BTC in runner.trades
     write_pause(tmp_path, True)
     client.price = 100.0  # below the stop
     msg = runner.step()
-    assert runner.trade is None
+    assert runner.trades == {}
     assert "stop" in msg
 
 
@@ -112,7 +118,7 @@ def test_flatten_closes_position(tmp_path):
     runner.step()
     write_command(tmp_path, "flatten")
     msg = runner.step()
-    assert runner.trade is None
+    assert runner.trades == {}
     assert any(o[0] == "close" for o in client.orders)
     assert "manual-flatten" in msg
     assert take_command(tmp_path) is None  # consumed
@@ -125,7 +131,7 @@ def test_flatten_without_position(tmp_path):
     runner = _runner(tmp_path, client)
     write_command(tmp_path, "flatten")
     msg = runner.step()
-    assert runner.trade is None
+    assert runner.trades == {}
     assert client.orders == []
     assert msg == "cmd: flatten (no position)"
 
@@ -135,7 +141,7 @@ def test_corrupt_cmd_ignored(tmp_path):
     client = FakeClient()
     runner = _runner(tmp_path, client)
     msg = runner.step()
-    assert runner.trade is not None
+    assert BTC in runner.trades
     assert "opened long" in msg
     assert not (tmp_path / CMD_FILENAME).exists()
 
@@ -210,6 +216,6 @@ def test_dry_run_needs_no_private_endpoints(tmp_path):
     client = NoAuthClient()
     runner = _runner(tmp_path, client, dry_run=True)
     msg = runner.step()
-    assert runner.trade is not None
+    assert BTC in runner.trades
     assert "dry-open" in msg
     assert read_status(tmp_path)["equity_usdt"] == 10000.0

@@ -30,23 +30,26 @@ copy .env.example .env
 ## Commands
 
 ```powershell
-python main.py price            # no keys needed
-python main.py klines --limit 5 # no keys needed
-python main.py signal           # no keys needed
-python main.py balance          # keys needed
-python main.py run              # no keys in DRY_RUN=true (live public data)
-python main.py close            # keys needed: cancel all + flatten
-python -m pytest tests/ -q      # unit tests (no network, no keys)
+python main.py price                       # no keys needed
+python main.py klines --limit 5            # no keys needed
+python main.py signal --symbol XRP/USDT:USDT  # no keys needed
+python main.py balance                     # keys needed, all symbols
+python main.py run                         # no keys in DRY_RUN=true (live public data)
+python main.py close                       # keys needed: cancel all + flatten all
+python -m pytest tests/ -q                 # unit tests (no network, no keys)
 ```
 
 ## Strategy (v1)
 
+- Universe (fixed): BTC, XRP, DOGE, NMR, PEPE, SUI, LINK — change via
+  `SYMBOLS` (comma-separated `BASE/USDT:USDT`). Up to 3 concurrent
+  positions (`MAX_POSITIONS`), 1% equity risk each.
 - Entry: EMA20/60 cross on 1h + RSI zone (long needs RSI > 50,
   short needs RSI < 50). No cross means flat.
 - Exits: stop 1.5x ATR, take-profit 2.5x ATR, opposite cross flips
   (close now, re-enter next cycle).
 - Sizing: 1% equity risk per trade, notional capped at equity x leverage.
-- Margin: isolated, 3x default. One symbol (BTCUSDT), one position.
+- Margin: isolated, 3x default.
 
 ## Files
 

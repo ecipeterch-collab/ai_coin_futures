@@ -1,14 +1,14 @@
 """Binance USDT-M futures bot CLI.
 
-    python main.py price              # no keys needed
-    python main.py klines --limit 5   # no keys needed
-    python main.py signal             # no keys needed
-    python main.py balance            # keys needed
-    python main.py run                # no keys in DRY_RUN=true (live public data)
-    python main.py close              # keys needed: cancel orders + flatten
-    python main.py status             # runner status file (no keys, no ccxt)
-    python main.py pause|resume       # pause new entries (no keys, no ccxt)
-    python main.py flatten            # ask runner to close position (no keys, no ccxt)
+    python main.py price [--symbol X]    # no keys needed
+    python main.py klines --limit 5      # no keys needed
+    python main.py signal [--symbol X]   # no keys needed
+    python main.py balance               # keys needed, all symbols
+    python main.py run                   # no keys in DRY_RUN=true (live public data)
+    python main.py close                 # keys needed: cancel all + flatten all
+    python main.py status                # runner status file (no keys, no ccxt)
+    python main.py pause|resume          # pause new entries (no keys, no ccxt)
+    python main.py flatten               # ask runner to close positions (no keys, no ccxt)
 """
 
 from __future__ import annotations
@@ -29,20 +29,20 @@ from strategy import generate_signal  # noqa: E402
 from weblink import read_pause, read_status, write_command, write_pause  # noqa: E402
 
 
-def cmd_price(client: FuturesClient, settings: Settings) -> None:
-    print(f"\n[{settings.symbol}] mark: {client.mark_price():,.1f} USDT\n")
+def cmd_price(client: FuturesClient, settings: Settings, symbol: str) -> None:
+    print(f"\n[{symbol}] mark: {client.mark_price(symbol):,.1f} USDT\n")
 
 
-def cmd_klines(client: FuturesClient, settings: Settings, limit: int) -> None:
-    klines = client.klines(limit=limit)
-    print(f"\n=== {settings.symbol} {settings.timeframe} x{len(klines)} ===")
+def cmd_klines(client: FuturesClient, settings: Settings, limit: int, symbol: str) -> None:
+    klines = client.klines(symbol, limit=limit)
+    print(f"\n=== {symbol} {settings.timeframe} x{len(klines)} ===")
     for k in klines[-5:]:
         print(f"{k['close']:>12,.1f}  H {k['high']:>12,.1f}  L {k['low']:>12,.1f}")
     print()
 
 
-def cmd_signal(client: FuturesClient, settings: Settings) -> None:
-    klines = client.klines(limit=settings.ema_slow + 10)
+def cmd_signal(client: FuturesClient, settings: Settings, symbol: str) -> None:
+    klines = client.klines(symbol, limit=settings.ema_slow + 10)
     sig = generate_signal(
         [k["close"] for k in klines],
         [k["high"] for k in klines],
@@ -57,36 +57,46 @@ def cmd_signal(client: FuturesClient, settings: Settings) -> None:
     if sig is None:
         print("데이터 부족")
         return
-    print(f"\n=== signal: {sig.side.upper()} ===")
+    print(f"\n=== signal [{symbol}]: {sig.side.upper()} ===")
     print(f"price {sig.price:,.1f}  ATR {sig.atr:,.1f}  RSI {sig.rsi:.1f}")
     print(f"stop {sig.stop_dist:,.1f}  tp {sig.tp_dist:,.1f}")
     print(f"reason: {sig.reason}\n")
 
 
-def cmd_balance(client: FuturesClient) -> None:
+def cmd_balance(client: FuturesClient, settings: Settings) -> None:
     print(f"\nequity: {client.equity_usdt():,.2f} USDT")
-    pos = client.get_position()
-    if pos is None:
-        print("position: none\n")
-    else:
+    found = False
+    for symbol in settings.symbols:
+        pos = client.get_position(symbol)
+        if pos is None:
+            continue
+        found = True
         print(
-            f"position: {pos['side']} {pos['contracts']} @ {pos['entry_price']:,.1f} "
-            f"uPnL {pos['unrealized_pnl']:+.2f}\n"
+            f"position [{symbol}]: {pos['side']} {pos['contracts']} "
+            f"@ {pos['entry_price']:,.1f} uPnL {pos['unrealized_pnl']:+.2f}"
         )
+    if not found:
+        print("position: none")
+    print()
 
 
 def cmd_close(client: FuturesClient, settings: Settings) -> None:
-    try:
-        client.cancel_orders()
-        print("open orders cancelled")
-    except Exception as exc:
-        print(f"cancel failed: {exc}")
-    pos = client.get_position()
-    if pos is None:
+    for symbol in settings.symbols:
+        try:
+            client.cancel_orders(symbol)
+        except Exception as exc:
+            print(f"cancel failed [{symbol}]: {exc}")
+    print("open orders cancelled")
+    found = False
+    for symbol in settings.symbols:
+        pos = client.get_position(symbol)
+        if pos is None:
+            continue
+        found = True
+        client.market_close(symbol, pos["side"], pos["contracts"])
+        print(f"closed [{symbol}] {pos['side']} {pos['contracts']}")
+    if not found:
         print("no position")
-        return
-    client.market_close(settings.symbol, pos["side"], pos["contracts"])
-    print(f"closed {pos['side']} {pos['contracts']}")
 
 
 def cmd_status(settings: Settings) -> None:
@@ -117,17 +127,20 @@ def cmd_flatten(settings: Settings) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Binance futures bot (testnet-first)")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("price", help="mark price (no keys)")
-    sub.add_parser("balance", help="equity + position (keys)")
-    sub.add_parser("signal", help="current strategy signal (no keys)")
+    price_parser = sub.add_parser("price", help="mark price (no keys)")
+    price_parser.add_argument("--symbol", default=None)
+    sub.add_parser("balance", help="equity + positions (keys)")
+    signal_parser = sub.add_parser("signal", help="current strategy signal (no keys)")
+    signal_parser.add_argument("--symbol", default=None)
     sub.add_parser("run", help="start the trade loop (no keys in dry-run)")
-    sub.add_parser("close", help="cancel all + flatten position (keys)")
+    sub.add_parser("close", help="cancel all + flatten all positions (keys)")
     sub.add_parser("status", help="runner status file (no keys, no ccxt)")
     sub.add_parser("pause", help="pause new entries (no keys, no ccxt)")
     sub.add_parser("resume", help="resume entries (no keys, no ccxt)")
     sub.add_parser("flatten", help="ask runner to flatten (no keys, no ccxt)")
     klines_parser = sub.add_parser("klines", help="recent candles (no keys)")
     klines_parser.add_argument("--limit", type=int, default=30)
+    klines_parser.add_argument("--symbol", default=None)
     args = parser.parse_args()
 
     settings = Settings.from_env(ROOT)
@@ -154,14 +167,15 @@ def main() -> None:
         return
 
     client = FuturesClient(settings)
+    one_symbol = getattr(args, "symbol", None) or settings.primary_symbol
     if args.command == "price":
-        cmd_price(client, settings)
+        cmd_price(client, settings, one_symbol)
     elif args.command == "balance":
-        cmd_balance(client)
+        cmd_balance(client, settings)
     elif args.command == "signal":
-        cmd_signal(client, settings)
+        cmd_signal(client, settings, one_symbol)
     elif args.command == "klines":
-        cmd_klines(client, settings, args.limit)
+        cmd_klines(client, settings, args.limit, one_symbol)
     elif args.command == "close":
         cmd_close(client, settings)
 

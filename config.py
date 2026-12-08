@@ -59,6 +59,22 @@ def keys_required(command: str, settings: "Settings") -> bool:
     return False
 
 
+DEFAULT_SYMBOLS = (
+    "BTC/USDT:USDT",
+    "XRP/USDT:USDT",
+    "DOGE/USDT:USDT",
+    "NMR/USDT:USDT",
+    "PEPE/USDT:USDT",
+    "SUI/USDT:USDT",
+    "LINK/USDT:USDT",
+)
+
+
+def _symbols(raw: str) -> tuple:
+    items = tuple(s.strip() for s in raw.split(",") if s.strip())
+    return items or DEFAULT_SYMBOLS
+
+
 @dataclass(frozen=True)
 class Settings:
     api_key: str = ""
@@ -66,7 +82,8 @@ class Settings:
     testnet: bool = True
     dry_run: bool = True
     dry_start_equity: float = 10000.0
-    symbol: str = "BTC/USDT:USDT"
+    symbols: tuple = DEFAULT_SYMBOLS
+    max_positions: int = 3
     timeframe: str = "1h"
     leverage: int = 3
     margin_mode: str = "isolated"
@@ -84,6 +101,10 @@ class Settings:
     telegram_token: str = ""
     telegram_chat_id: str = ""
     root: Path = Path(".")
+
+    @property
+    def primary_symbol(self) -> str:
+        return self.symbols[0] if self.symbols else DEFAULT_SYMBOLS[0]
 
     @property
     def data_dir(self) -> Path:
@@ -106,7 +127,8 @@ class Settings:
             testnet=_bool("TESTNET", True),
             dry_run=_bool("DRY_RUN", True),
             dry_start_equity=_float("DRY_START_EQUITY", 10000.0),
-            symbol=_get("SYMBOL", "BTC/USDT:USDT"),
+            symbols=_symbols(_get("SYMBOLS", "")),
+            max_positions=_int("MAX_POSITIONS", 3),
             timeframe=_get("TIMEFRAME", "1h"),
             leverage=_int("LEVERAGE", 3),
             margin_mode=_get("MARGIN_MODE", "isolated"),

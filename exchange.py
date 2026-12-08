@@ -38,7 +38,7 @@ class FuturesClient:
 
     def klines(self, symbol: str | None = None, timeframe: str | None = None, limit: int = 120) -> list[dict]:
         ohlcv = self.ex.fetch_ohlcv(
-            symbol or self.settings.symbol,
+            symbol or self.settings.primary_symbol,
             timeframe or self.settings.timeframe,
             limit=limit,
         )
@@ -48,7 +48,7 @@ class FuturesClient:
         ]
 
     def mark_price(self, symbol: str | None = None) -> float:
-        ticker = self.ex.fetch_ticker(symbol or self.settings.symbol)
+        ticker = self.ex.fetch_ticker(symbol or self.settings.primary_symbol)
         return float(ticker["last"])
 
     # -- account ---------------------------------------------------------
@@ -60,7 +60,7 @@ class FuturesClient:
         return float(total) if total is not None else 0.0
 
     def setup_margin(self, symbol: str | None = None) -> None:
-        sym = symbol or self.settings.symbol
+        sym = symbol or self.settings.primary_symbol
         try:
             self.ex.set_margin_mode(self.settings.margin_mode, sym)
         except Exception:
@@ -71,7 +71,7 @@ class FuturesClient:
             pass
 
     def get_position(self, symbol: str | None = None) -> dict | None:
-        sym = symbol or self.settings.symbol
+        sym = symbol or self.settings.primary_symbol
         for p in self.ex.fetch_positions([sym]):
             contracts = p.get("contracts")
             try:
@@ -126,4 +126,4 @@ class FuturesClient:
         return self.ex.create_order(symbol, "STOP_MARKET", "buy", qty, None, params)
 
     def cancel_orders(self, symbol: str | None = None):
-        return self.ex.cancel_all_orders(symbol or self.settings.symbol)
+        return self.ex.cancel_all_orders(symbol or self.settings.primary_symbol)
