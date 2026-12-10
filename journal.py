@@ -33,12 +33,14 @@ class Journal:
                 out.append(raw)
         return out
 
-    def realized_today(self, day: date | None = None) -> float:
-        """Sum of close-event PnL for `day` (dry-run closes excluded)."""
+    def realized_today(self, day: date | None = None, *, include_dry_run: bool = False) -> float:
+        """Sum of close-event PnL for `day` (dry-run closes need opt-in)."""
         day = day or date.today()
         total = 0.0
         for e in self.read_all():
-            if e.get("event") != "close" or e.get("dry_run"):
+            if e.get("event") != "close":
+                continue
+            if e.get("dry_run") and not include_dry_run:
                 continue
             try:
                 if datetime.fromisoformat(str(e.get("ts"))).date() != day:

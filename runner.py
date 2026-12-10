@@ -176,14 +176,14 @@ class FuturesRunner:
                         }
                     )
         try:
-            realized = round(self.journal.realized_today(self.day), 4)
+            realized = round(self.journal.realized_today(self.day, include_dry_run=s.dry_run), 4)
         except Exception:
             realized = None
         halted = False
         if self.day_start_equity:
             try:
                 halted = daily_halted(
-                    realized_today_usdt=self.journal.realized_today(self.day),
+                    realized_today_usdt=self.journal.realized_today(self.day, include_dry_run=s.dry_run),
                     day_start_equity=self.day_start_equity,
                     stop_pct=s.daily_loss_stop_pct,
                 )
@@ -259,7 +259,7 @@ class FuturesRunner:
             return cmd_result
 
         if self.day_start_equity and daily_halted(
-            realized_today_usdt=self.journal.realized_today(self.day),
+            realized_today_usdt=self.journal.realized_today(self.day, include_dry_run=s.dry_run),
             day_start_equity=self.day_start_equity,
             stop_pct=s.daily_loss_stop_pct,
         ):
