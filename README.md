@@ -41,9 +41,12 @@ python -m pytest tests/ -q                 # unit tests (no network, no keys)
 
 ## Strategy (v1)
 
-- Universe (fixed): BTC, XRP, DOGE, NMR, PEPE, SUI, LINK — change via
+- Universe (fixed): BTC, XRP, DOGE, NMR, 1000PEPE, SUI, LINK — change via
   `SYMBOLS` (comma-separated `BASE/USDT:USDT`). Up to 3 concurrent
   positions (`MAX_POSITIONS`), 1% equity risk each.
+- Hours: 24/7 (weekends included, KOSPI closed or not). The loop never
+  checks weekdays or stock-market hours; one symbol's error never blocks
+  the other symbols.
 - Entry: EMA20/60 cross on 1h + RSI zone (long needs RSI > 50,
   short needs RSI < 50). No cross means flat.
 - Exits: stop 1.5x ATR, take-profit 2.5x ATR, opposite cross flips

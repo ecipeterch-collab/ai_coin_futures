@@ -4,6 +4,9 @@ Up to `max_positions` concurrent positions over a fixed symbol universe.
 In dry-run mode everything is simulated: no orders reach the exchange,
 but exits are still managed virtually so the journal shows what would
 have happened.
+
+Runs 24/7 including weekends — never gated by KOSPI hours, weekdays,
+or the stock bot. One symbol's failure never blocks the other symbols.
 """
 
 from __future__ import annotations
@@ -18,6 +21,9 @@ from notifier import Notifier
 from risk import daily_halted, position_qty
 from strategy import FuturesSignal, generate_signal
 from weblink import read_pause, take_command, write_status
+
+
+TRADING_HOURS = "24/7"
 
 
 @dataclass
@@ -192,6 +198,7 @@ class FuturesRunner:
         payload = {
             "updated_at": datetime.now().isoformat(timespec="seconds"),
             "mode": "dry-run" if s.dry_run else ("testnet" if s.testnet else "live"),
+            "trading_hours": TRADING_HOURS,
             "symbol": s.primary_symbol,
             "symbols": list(s.symbols),
             "max_positions": s.max_positions,
@@ -275,7 +282,21 @@ class FuturesRunner:
             return "halted: daily loss stop"
 
         paused = self._paused()
-        return "; ".join(self._step_symbol(symbol, paused=paused) for symbol in s.symbols)
+        # 24/7: isolate per-symbol failures so one bad market (delisted
+        # symbol, thin weekend book, network blip) never blocks the rest.
+        # If every symbol failed, re-raise the first error so a totally
+        # failed cycle still propagates (step() records error status).
+        results = []
+        errors = []
+        for symbol in s.symbols:
+            try:
+                results.append(self._step_symbol(symbol, paused=paused))
+            except Exception as exc:
+                errors.append(exc)
+                results.append(f"{short_symbol(symbol)}: wait: {exc}")
+        if errors and len(errors) == len(results):
+            raise errors[0]
+        return "; ".join(results)
 
     def _step_symbol(self, symbol: str, *, paused: bool) -> str:
         s = self.s
@@ -290,7 +311,10 @@ class FuturesRunner:
             return f"{tag}: wait: signal failed: {exc}"
         if sig is None:
             return f"{tag}: wait: insufficient candles"
-        price = self.client.mark_price(symbol)
+        try:
+            price = self.client.mark_price(symbol)
+        except Exception as exc:
+            return f"{tag}: wait: price failed: {exc}"
         self._last_marks[symbol] = price
 
         trade = self.trades.get(symbol)

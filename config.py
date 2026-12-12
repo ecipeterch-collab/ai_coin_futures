@@ -64,10 +64,12 @@ DEFAULT_SYMBOLS = (
     "XRP/USDT:USDT",
     "DOGE/USDT:USDT",
     "NMR/USDT:USDT",
-    "PEPE/USDT:USDT",
+    "1000PEPE/USDT:USDT",
     "SUI/USDT:USDT",
     "LINK/USDT:USDT",
 )
+# NOTE: Binance USDT-M perpetual uses 1000PEPE (not PEPE).
+# Futures trades 24/7 including weekends — never gated by KOSPI hours.
 
 
 def _symbols(raw: str) -> tuple:
