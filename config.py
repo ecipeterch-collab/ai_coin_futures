@@ -77,6 +77,13 @@ def _symbols(raw: str) -> tuple:
     return items or DEFAULT_SYMBOLS
 
 
+def _signal_mode(raw: str) -> str:
+    mode = (raw or "cross").strip().lower()
+    if mode not in ("cross", "chartnews"):
+        raise ValueError(f"bad SIGNAL_MODE: {raw!r} (want cross|chartnews)")
+    return mode
+
+
 @dataclass(frozen=True)
 class Settings:
     api_key: str = ""
@@ -99,6 +106,15 @@ class Settings:
     stop_atr_mult: float = 1.5
     tp_atr_mult: float = 2.5
     disaster_atr_mult: float = 3.0
+    signal_mode: str = "cross"  # cross | chartnews
+    pattern_box_n: int = 20
+    pattern_pivot_n: int = 20
+    pattern_rvol_min: float = 2.0
+    pattern_bounce_rvol_min: float = 1.5
+    news_enabled: bool = True
+    news_max_age_min: float = 10.0
+    news_trade_listing: bool = False
+    time_exit_min: float = 0.0  # 0 = no time exit
     telegram_enabled: bool = False
     telegram_token: str = ""
     telegram_chat_id: str = ""
@@ -144,6 +160,15 @@ class Settings:
             stop_atr_mult=_float("STOP_ATR_MULT", 1.5),
             tp_atr_mult=_float("TP_ATR_MULT", 2.5),
             disaster_atr_mult=_float("DISASTER_ATR_MULT", 3.0),
+            signal_mode=_signal_mode(_get("SIGNAL_MODE", "cross")),
+            pattern_box_n=_int("PATTERN_BOX_N", 20),
+            pattern_pivot_n=_int("PATTERN_PIVOT_N", 20),
+            pattern_rvol_min=_float("PATTERN_RVOL_MIN", 2.0),
+            pattern_bounce_rvol_min=_float("PATTERN_BOUNCE_RVOL_MIN", 1.5),
+            news_enabled=_bool("NEWS_ENABLED", True),
+            news_max_age_min=_float("NEWS_MAX_AGE_MIN", 10.0),
+            news_trade_listing=_bool("NEWS_TRADE_LISTING", False),
+            time_exit_min=_float("TIME_EXIT_MIN", 0.0),
             telegram_enabled=_bool("TELEGRAM_ENABLED", False),
             telegram_token=_get("TELEGRAM_TOKEN"),
             telegram_chat_id=_get("TELEGRAM_CHAT_ID"),

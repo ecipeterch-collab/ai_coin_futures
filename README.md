@@ -39,6 +39,62 @@ python main.py close                       # keys needed: cancel all + flatten a
 python -m pytest tests/ -q                 # unit tests (no network, no keys)
 ```
 
+## Backtest (v1 strategy on Binance 1h klines)
+
+```powershell
+python backtest.py --candles 3000
+python backtest.py --candles 5000 --funding-bps-8h 1 --out data\bt_trades.csv
+python backtest.py --candles 3000 --stop-mult 2 --tp-mult 3.5
+python backtest.py --candles 8000 --stop-mult 2 --tp-mult 3.5 --exclude XRP,LINK --adx-min 25
+python backtest.py --entry-mode turtle --interval 4h --candles 2000 --stop-mult 2 --tp-mult 3.5
+python backtest.py --entry-mode fear --candles 8000 --stop-mult 1 --tp-mult 1 --max-hold-bars 24
+python backtest.py --entry-mode session --candles 8000 --stop-mult 2 --tp-mult 3.5
+python backtest.py --entry-mode funding --candles 8000 --stop-mult 2 --tp-mult 3.5 --max-hold-bars 72
+python backtest.py --entry-mode funding --candles 8000 --stop-mult 2 --tp-mult 3.5 --max-hold-bars 72 --universe 150
+python backtest.py --entry-mode surge --interval 15m --candles 8000 --stop-mult 1 --tp-mult 2 --risk-pct 0.5
+python backtest.py --entry-mode surge --interval 15m --candles 8000 --stop-mult 1 --tp-mult 2 --risk-pct 0.5 --universe 100
+```
+
+No API keys needed (public futures klines, cached under `data/bt_cache/`).
+Same signal/sizing code as live, taker fees (5bps/side) + slippage (2bps/side)
+on every trade, stop-first on ambiguous candles, daily -3% halt reproduced.
+Funding is excluded by default — pass `--funding-bps-8h 1` to include a flat
+estimate. Report shows win rate, profit factor, expectancy, max drawdown and
+per-symbol stats. `--adx-min 25` gates entries on Wilder ADX trend strength
+(exits never gated; 0 = disabled, the live behavior).
+`--entry-mode pullback` buys dips in a trend (EMA aligned + RSI faded)
+instead of crosses — research only, the live bot does cross.
+`--entry-mode breakout` buys 20-bar highs / shorts 20-bar lows (Donchian).
+`--entry-mode turtle` is Donchian-55 entry with Donchian-20 flip exits.
+`--entry-mode fear` buys RSI below 15 / shorts above 85 with time exits.
+`--entry-mode session` gates breakout entries to 12-20 UTC (US hours).
+`--entry-mode funding` fades extreme funding rates with real funding P&L.
+`--entry-mode surge` scans volume-confirmed pumps/dumps on 15m, enters on a
+pullback confirmation, and gates everything on BTC (EMA direction, dump
+long-block, panic halt, BTC-lead alt boost, breadth brake) plus an optional
+macro blackout file (`--macro-events`, see `macro_events.example.json`).
+Surge needs BTC klines (auto-fetched) and qvol candles: first run uses
+`--refresh` to rewrite stale caches. Pre-registered bar: top-100 universe,
+15m x8000, PF > 1.2 and t > 1.5 or the mode is killed.
+New modes are research-only; the live bot does cross.
+`--universe 150` screens the top-150 USDT-M perpetuals by 24h volume with
+split equity per symbol. Survivors-only (delisted coins absent) and ranked
+by today's volume, so treat a pass as screening, not proof.
+
+## Carry backtest (delta-neutral funding harvest)
+
+```powershell
+python carry.py --candles 8000 --universe 50
+python carry.py --candles 8000 --universe 50 --mean-window 3
+python carry.py --candles 8000 --symbols BTC/USDT:USDT,ETH/USDT:USDT
+```
+
+Long spot + short perp in equal USD size. Enters at funding >= 3bps/8h,
+exits below 1bp. No stops, no leverage, no rebalancing (v1). Reports PF,
+t-stat, daily-MTM drawdown, max concurrency and avg hold next to the P&L.
+Caveat: closed candles only — the live bot polls the forming candle every
+30s, so live fills will differ somewhat.
+
 ## Strategy (v1)
 
 - Universe (fixed): BTC, XRP, DOGE, NMR, 1000PEPE, SUI, LINK — change via

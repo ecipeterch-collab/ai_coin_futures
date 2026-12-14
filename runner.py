@@ -16,8 +16,13 @@ from dataclasses import dataclass
 from datetime import date, datetime
 
 from exchange import FuturesClient
+from indicators import atr_series, rsi_series
 from journal import Journal
+from newsfeed import NewsState, classify, extract_tickers, fetch_latest
+from newsfeed import fresh as fresh_news
+from newsfeed import resolve_symbols
 from notifier import Notifier
+from patterns import pattern_signal
 from risk import daily_halted, position_qty
 from strategy import FuturesSignal, generate_signal
 from weblink import read_pause, take_command, write_status
@@ -34,6 +39,8 @@ class OpenTrade:
     stop: float
     tp: float
     atr: float
+    opened_at: float = 0.0  # epoch seconds (time exit)
+    max_hold_sec: float = 0.0  # 0 = no time exit
 
 
 def short_symbol(symbol: str) -> str:
@@ -52,6 +59,10 @@ class FuturesRunner:
         self.day_start_equity: float | None = None
         self.halted_notified = False
         self._last_marks: dict[str, float] = {}
+        self.news_state = NewsState(self.journal.path.parent / "news_seen.json")
+        self._pending_news: dict[str, tuple] = {}
+        self._news_status = "news: off"
+        self._news_ok = True
 
     # -- helpers ------------------------------------------------------
 
@@ -81,7 +92,52 @@ class FuturesRunner:
         except Exception as exc:
             return {"error": str(exc)}
 
+    def _refresh_news(self) -> None:
+        """Poll announcements into _pending_news. Never raises."""
+        s = self.s
+        if s.signal_mode != "chartnews" or not s.news_enabled:
+            self._news_status = "news: off"
+            return
+        try:
+            items = fetch_latest()
+        except Exception as exc:
+            if self._news_ok:
+                self._news_ok = False
+                self.journal.log("warn", detail=f"news feed failed: {exc}"[:200])
+            self._news_status = "news: feed error"
+            return
+        self._news_ok = True
+        now = int(time.time() * 1000)
+        max_age_ms = s.news_max_age_min * 60_000
+        for sym in list(self._pending_news):
+            _, _, nid, nts = self._pending_news[sym]
+            if now - nts > max_age_ms:
+                self.news_state.mark(nid, nts)
+                del self._pending_news[sym]
+        n_fresh = 0
+        for it in fresh_news(items, self.news_state, s.news_max_age_min, now):
+            n_fresh += 1
+            cat, side = classify(it["title"], trade_listing=s.news_trade_listing)
+            tickers = extract_tickers(it["title"])
+            matched = resolve_symbols(tickers, s.symbols) if side else []
+            if side is None or not matched:
+                self.news_state.mark(it["id"], it["ts"])
+                if side is not None and tickers and not matched:
+                    self.journal.log("watch", detail=f"news [{cat}] {','.join(tickers)} outside universe: {it['title']}"[:200])
+                continue
+            reason = f"news {side}: [{cat}] {it['title']}"[:160]
+            for sym in matched:
+                self._pending_news[sym] = (side, reason, it["id"], it["ts"])
+        self._news_status = f"news: ok ({n_fresh} fresh, {len(self._pending_news)} pending)"
+
+    def _consume_news(self, symbol: str) -> None:
+        pend = self._pending_news.pop(symbol, None)
+        if pend is not None:
+            self.news_state.mark(pend[2], pend[3])
+
     def _signal(self, symbol: str) -> FuturesSignal | None:
+        if self.s.signal_mode == "chartnews":
+            return self._signal_chartnews(symbol)
         klines = self.client.klines(symbol, limit=self.s.ema_slow + 10)
         closes = [k["close"] for k in klines]
         highs = [k["high"] for k in klines]
@@ -96,6 +152,36 @@ class FuturesRunner:
             atr_period=self.s.atr_period,
             stop_mult=self.s.stop_atr_mult,
             tp_mult=self.s.tp_atr_mult,
+        )
+
+    def _signal_chartnews(self, symbol: str) -> FuturesSignal | None:
+        s = self.s
+        limit = max(s.pattern_box_n, s.pattern_pivot_n, s.rsi_period, s.atr_period) + 25
+        klines = self.client.klines(symbol, limit=limit)
+        closes = [k["close"] for k in klines]
+        highs = [k["high"] for k in klines]
+        lows = [k["low"] for k in klines]
+        opens = [k["open"] for k in klines]
+        volumes = [k["volume"] for k in klines]
+        pend = self._pending_news.get(symbol)
+        if pend is not None:
+            side, reason, _, _ = pend
+            need = max(s.rsi_period, s.atr_period) + 2
+            if len(closes) < need:
+                return None
+            atr = atr_series(highs[-need:], lows[-need:], closes[-need:], s.atr_period)[-1]
+            rsi = rsi_series(closes[-need:], s.rsi_period)[-1]
+            if atr is None or atr <= 0 or rsi is None:
+                return None
+            return FuturesSignal(side, float(closes[-1]), atr, rsi,
+                                 atr * s.stop_atr_mult, atr * s.tp_atr_mult, reason)
+        return pattern_signal(
+            closes, highs, lows, opens, volumes,
+            box_n=s.pattern_box_n, pivot_n=s.pattern_pivot_n,
+            rvol_min=s.pattern_rvol_min,
+            bounce_rvol_min=s.pattern_bounce_rvol_min,
+            rsi_period=s.rsi_period, atr_period=s.atr_period,
+            stop_mult=s.stop_atr_mult, tp_mult=s.tp_atr_mult,
         )
 
     def _data_dir(self):
@@ -198,6 +284,9 @@ class FuturesRunner:
         payload = {
             "updated_at": datetime.now().isoformat(timespec="seconds"),
             "mode": "dry-run" if s.dry_run else ("testnet" if s.testnet else "live"),
+            "signal_mode": s.signal_mode,
+            "news": self._news_status,
+            "news_pending": len(self._pending_news),
             "trading_hours": TRADING_HOURS,
             "symbol": s.primary_symbol,
             "symbols": list(s.symbols),
@@ -260,6 +349,7 @@ class FuturesRunner:
     def _step(self) -> str:
         s = self.s
         self._ensure_day()
+        self._refresh_news()
 
         cmd_result = self._poll_command()
         if cmd_result is not None:
@@ -328,7 +418,8 @@ class FuturesRunner:
                 stop, tp = entry - sig.stop_dist, entry + sig.tp_dist
             else:
                 stop, tp = entry + sig.stop_dist, entry - sig.tp_dist
-            self.trades[symbol] = OpenTrade(side, float(pos["contracts"]), entry, stop, tp, sig.atr)
+            self.trades[symbol] = OpenTrade(side, float(pos["contracts"]), entry, stop, tp, sig.atr,
+                                                opened_at=time.time(), max_hold_sec=s.time_exit_min * 60)
             self.journal.log("adopt", symbol=symbol, side=side, qty=self.trades[symbol].qty, entry=entry)
             return f"{tag}: adopted {side} @ {entry}"
 
@@ -350,6 +441,8 @@ class FuturesRunner:
         return f"{tag}: " + self._enter(symbol, price, sig)
 
     def _manage(self, symbol: str, trade: OpenTrade, price: float, sig: FuturesSignal) -> str:
+        if trade.max_hold_sec > 0 and time.time() - trade.opened_at >= trade.max_hold_sec:
+            return self._close_now(symbol, price, "time")
         if trade.side == "long":
             if price <= trade.stop:
                 return self._close_now(symbol, price, "stop")
@@ -391,7 +484,9 @@ class FuturesRunner:
             stop, tp = price + sig.stop_dist, price - sig.tp_dist
         tag = short_symbol(symbol)
         if s.dry_run:
-            self.trades[symbol] = OpenTrade(sig.side, qty, price, stop, tp, sig.atr)
+            self.trades[symbol] = OpenTrade(sig.side, qty, price, stop, tp, sig.atr,
+                                            opened_at=time.time(), max_hold_sec=s.time_exit_min * 60)
+            self._consume_news(symbol)
             self.journal.log(
                 "open", dry_run=True, symbol=symbol, side=sig.side, qty=qty, entry=price,
                 stop=stop, tp=tp, reason=sig.reason,
@@ -403,7 +498,9 @@ class FuturesRunner:
             self.client.place_disaster_stop(symbol, sig.side, qty, disaster)
         except Exception as exc:
             self.journal.log("warn", symbol=symbol, detail=f"disaster stop failed: {exc}")
-        self.trades[symbol] = OpenTrade(sig.side, qty, price, stop, tp, sig.atr)
+        self.trades[symbol] = OpenTrade(sig.side, qty, price, stop, tp, sig.atr,
+                                        opened_at=time.time(), max_hold_sec=s.time_exit_min * 60)
+        self._consume_news(symbol)
         self.journal.log(
             "open", symbol=symbol, side=sig.side, qty=qty, entry=price,
             stop=stop, tp=tp, reason=sig.reason,
@@ -423,8 +520,8 @@ class FuturesRunner:
                     pass
         mode = "DRY-RUN" if s.dry_run else ("TESTNET" if s.testnet else "LIVE")
         universe = ", ".join(short_symbol(sym) for sym in s.symbols)
-        print(f"futures bot start [{mode}] {universe} {s.timeframe} x{s.leverage} (Ctrl+C to stop)")
-        self.notify.send(f"[futures] bot start [{mode}] {universe} {s.timeframe} x{s.leverage}")
+        print(f"futures bot start [{mode}/{s.signal_mode}] {universe} {s.timeframe} x{s.leverage} (Ctrl+C to stop)")
+        self.notify.send(f"[futures] bot start [{mode}/{s.signal_mode}] {universe} {s.timeframe} x{s.leverage}")
         try:
             while True:
                 try:
