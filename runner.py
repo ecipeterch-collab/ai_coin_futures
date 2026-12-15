@@ -214,6 +214,53 @@ class FuturesRunner:
         self.journal.log("cmd", action="flatten", result=f"closed {len(closed)}")
         return "cmd: " + "; ".join(closed)
 
+    def _open_unrealized(self) -> float:
+        """Total floating P&L of tracked positions. Never raises (0.0 fallback).
+
+        Dry-run refreshes marks from the public ticker (and caches them for
+        the status snapshot); live mode reads the exchange position feed.
+        """
+        total = 0.0
+        for symbol, trade in self.trades.items():
+            try:
+                if self.s.dry_run:
+                    try:
+                        mark = self.client.mark_price(symbol)
+                    except Exception:
+                        mark = self._last_marks.get(symbol)
+                    if mark is None:
+                        continue
+                    self._last_marks[symbol] = mark
+                    upnl = (mark - trade.entry) * trade.qty
+                    if trade.side == "short":
+                        upnl = -upnl
+                    total += upnl
+                else:
+                    live = self.client.get_position(symbol)
+                    if not live or live.get("unrealized_pnl") is None:
+                        continue
+                    total += float(live["unrealized_pnl"])
+            except Exception:
+                continue
+        return total
+
+    def _halt_check(self) -> tuple[bool, float, float]:
+        """Equity-based daily-stop check: (halted, realized, unrealized)."""
+        realized = self.journal.realized_today(self.day, include_dry_run=self.s.dry_run)
+        unrealized = self._open_unrealized() if self.trades else 0.0
+        if not self.day_start_equity:
+            return False, realized, unrealized
+        return (
+            daily_halted(
+                realized_today_usdt=realized,
+                unrealized_usdt=unrealized,
+                day_start_equity=self.day_start_equity,
+                stop_pct=self.s.daily_loss_stop_pct,
+            ),
+            realized,
+            unrealized,
+        )
+
     def _write_status(self, result: str, error: str | None) -> None:
         """Best-effort snapshot for the web dashboard. Never raises."""
         s = self.s
@@ -271,16 +318,10 @@ class FuturesRunner:
             realized = round(self.journal.realized_today(self.day, include_dry_run=s.dry_run), 4)
         except Exception:
             realized = None
-        halted = False
-        if self.day_start_equity:
-            try:
-                halted = daily_halted(
-                    realized_today_usdt=self.journal.realized_today(self.day, include_dry_run=s.dry_run),
-                    day_start_equity=self.day_start_equity,
-                    stop_pct=s.daily_loss_stop_pct,
-                )
-            except Exception:
-                halted = False
+        try:
+            halted = self._halt_check()[0]
+        except Exception:
+            halted = False
         payload = {
             "updated_at": datetime.now().isoformat(timespec="seconds"),
             "mode": "dry-run" if s.dry_run else ("testnet" if s.testnet else "live"),
@@ -355,20 +396,24 @@ class FuturesRunner:
         if cmd_result is not None:
             return cmd_result
 
-        if self.day_start_equity and daily_halted(
-            realized_today_usdt=self.journal.realized_today(self.day, include_dry_run=s.dry_run),
-            day_start_equity=self.day_start_equity,
-            stop_pct=s.daily_loss_stop_pct,
-        ):
+        halted, realized, unrealized = self._halt_check()
+        if halted:
+            if not self.halted_notified:
+                self.halted_notified = True
+                self.journal.log(
+                    "halt",
+                    realized_usdt=round(realized, 4),
+                    unrealized_usdt=round(unrealized, 4),
+                    day_start_equity=self.day_start_equity,
+                    stop_pct=s.daily_loss_stop_pct,
+                )
+                self.notify.send("[futures] daily loss stop hit, no new entries today")
             if self.trades:
                 outs = []
                 for symbol in list(self.trades):
                     price = self.client.mark_price(symbol)
                     outs.append(self._close_now(symbol, price, "daily-halt"))
                 return "; ".join(outs) + " [HALTED]"
-            if not self.halted_notified:
-                self.halted_notified = True
-                self.notify.send("[futures] daily loss stop hit, no new entries today")
             return "halted: daily loss stop"
 
         paused = self._paused()
@@ -438,6 +483,10 @@ class FuturesRunner:
             return f"{tag}: max positions ({len(self.trades)}/{s.max_positions})"
         if sig.side == "flat":
             return f"{tag}: flat: {sig.reason}"
+        same_side = sum(1 for t in self.trades.values() if t.side == sig.side)
+        same_cap = max(1, int(s.max_same_side))
+        if same_side >= same_cap:
+            return f"{tag}: max {sig.side} positions ({same_side}/{s.max_same_side})"
         return f"{tag}: " + self._enter(symbol, price, sig)
 
     def _manage(self, symbol: str, trade: OpenTrade, price: float, sig: FuturesSignal) -> str:
@@ -521,7 +570,10 @@ class FuturesRunner:
         mode = "DRY-RUN" if s.dry_run else ("TESTNET" if s.testnet else "LIVE")
         universe = ", ".join(short_symbol(sym) for sym in s.symbols)
         print(f"futures bot start [{mode}/{s.signal_mode}] {universe} {s.timeframe} x{s.leverage} (Ctrl+C to stop)")
-        self.notify.send(f"[futures] bot start [{mode}/{s.signal_mode}] {universe} {s.timeframe} x{s.leverage}")
+        sent = self.notify.send(f"[futures] bot start [{mode}/{s.signal_mode}] {universe} {s.timeframe} x{s.leverage}")
+        if not sent and self.notify.enabled:
+            print("telegram start message failed (check TELEGRAM_* in .env)", flush=True)
+            self.journal.log("warn", detail="telegram start message failed (check TELEGRAM_* in .env)")
         try:
             while True:
                 try:

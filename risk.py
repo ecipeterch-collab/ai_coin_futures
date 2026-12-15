@@ -28,10 +28,15 @@ def position_qty(
 def daily_halted(
     *,
     realized_today_usdt: float,
+    unrealized_usdt: float = 0.0,
     day_start_equity: float,
     stop_pct: float,
 ) -> bool:
-    """True when today's realized loss hit the daily stop."""
+    """True when today's equity loss (realized + open floating) hit the daily stop.
+
+    Realized-only callers (e.g. backtests without intraday marks) omit
+    `unrealized_usdt` and keep the old trigger.
+    """
     if day_start_equity <= 0 or stop_pct <= 0:
         return False
-    return realized_today_usdt <= -(stop_pct / 100.0) * day_start_equity
+    return (realized_today_usdt + unrealized_usdt) <= -(stop_pct / 100.0) * day_start_equity

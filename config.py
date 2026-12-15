@@ -93,6 +93,7 @@ class Settings:
     dry_start_equity: float = 10000.0
     symbols: tuple = DEFAULT_SYMBOLS
     max_positions: int = 3
+    max_same_side: int = 2  # concurrent positions allowed on one side (long/short)
     timeframe: str = "1h"
     leverage: int = 3
     margin_mode: str = "isolated"
@@ -147,6 +148,7 @@ class Settings:
             dry_start_equity=_float("DRY_START_EQUITY", 10000.0),
             symbols=_symbols(_get("SYMBOLS", "")),
             max_positions=_int("MAX_POSITIONS", 3),
+            max_same_side=_int("MAX_SAME_SIDE", 2),
             timeframe=_get("TIMEFRAME", "1h"),
             leverage=_int("LEVERAGE", 3),
             margin_mode=_get("MARGIN_MODE", "isolated"),

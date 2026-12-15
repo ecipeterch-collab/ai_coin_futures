@@ -1,6 +1,6 @@
 """Indicator math: hand-checked values and alignment."""
 
-from indicators import atr_series, ema_series, rsi_series
+from indicators import adx_series, atr_series, ema_series, rsi_series
 
 
 def test_ema_constant_series():
@@ -49,3 +49,23 @@ def test_series_stay_aligned():
     assert len(ema_series(closes, 5)) == 20
     assert len(rsi_series(closes, 5)) == 20
     assert len(atr_series(closes, closes, closes, 5)) == 20
+    assert len(adx_series(closes, closes, closes, 5)) == 20
+
+
+def test_adx_climb_converges_to_100():
+    closes = [float(100 + i) for i in range(20)]
+    highs = [c + 0.5 for c in closes]
+    lows = [c - 0.5 for c in closes]
+    out = adx_series(highs, lows, closes, 3)
+    assert out[4] is None and out[5] is not None
+    assert out[-1] == 100.0
+
+
+def test_adx_flat_is_zero():
+    out = adx_series([7.0] * 10, [7.0] * 10, [7.0] * 10, 3)
+    assert out[4] is None
+    assert out[5] == 0.0
+
+
+def test_adx_short_input_all_none():
+    assert adx_series([1.0] * 5, [1.0] * 5, [1.0] * 5, 3) == [None] * 5

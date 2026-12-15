@@ -99,7 +99,8 @@ Caveat: closed candles only — the live bot polls the forming candle every
 
 - Universe (fixed): BTC, XRP, DOGE, NMR, 1000PEPE, SUI, LINK — change via
   `SYMBOLS` (comma-separated `BASE/USDT:USDT`). Up to 3 concurrent
-  positions (`MAX_POSITIONS`), 1% equity risk each.
+  positions (`MAX_POSITIONS`), at most 2 on the same side (`MAX_SAME_SIDE`),
+  1% equity risk each.
 - Hours: 24/7 (weekends included, KOSPI closed or not). The loop never
   checks weekdays or stock-market hours; one symbol's error never blocks
   the other symbols.
@@ -107,6 +108,8 @@ Caveat: closed candles only — the live bot polls the forming candle every
   short needs RSI < 50). No cross means flat.
 - Exits: stop 1.5x ATR, take-profit 2.5x ATR, opposite cross flips
   (close now, re-enter next cycle).
+- Daily stop: realised + open floating P&L at -3% (`DAILY_LOSS_STOP_PCT`)
+  flattens everything and blocks new entries for the day.
 - Sizing: 1% equity risk per trade, notional capped at equity x leverage.
 - Margin: isolated, 3x default.
 
