@@ -89,7 +89,7 @@ def test_stop_exit(tmp_path):
     client = FakeClient()
     runner = _runner(tmp_path, client)
     runner.step()
-    client.price = 100.0  # below the ~102.5 stop
+    client.price = 90.0  # below the ~95 stop (3x ATR)
     msg = runner.step()
     assert runner.trades == {}
     assert client.position is None

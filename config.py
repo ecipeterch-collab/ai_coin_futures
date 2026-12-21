@@ -104,9 +104,9 @@ class Settings:
     ema_slow: int = 60
     rsi_period: int = 14
     atr_period: int = 14
-    stop_atr_mult: float = 1.5
+    stop_atr_mult: float = 3.0
     tp_atr_mult: float = 2.5
-    disaster_atr_mult: float = 3.0
+    disaster_atr_mult: float = 6.0
     signal_mode: str = "cross"  # cross | chartnews
     pattern_box_n: int = 20
     pattern_pivot_n: int = 20
@@ -159,9 +159,9 @@ class Settings:
             ema_slow=_int("EMA_SLOW", 60),
             rsi_period=_int("RSI_PERIOD", 14),
             atr_period=_int("ATR_PERIOD", 14),
-            stop_atr_mult=_float("STOP_ATR_MULT", 1.5),
+            stop_atr_mult=_float("STOP_ATR_MULT", 3.0),
             tp_atr_mult=_float("TP_ATR_MULT", 2.5),
-            disaster_atr_mult=_float("DISASTER_ATR_MULT", 3.0),
+            disaster_atr_mult=_float("DISASTER_ATR_MULT", 6.0),
             signal_mode=_signal_mode(_get("SIGNAL_MODE", "cross")),
             pattern_box_n=_int("PATTERN_BOX_N", 20),
             pattern_pivot_n=_int("PATTERN_PIVOT_N", 20),

@@ -103,7 +103,7 @@ def test_exits_are_independent(tmp_path):
     client = SymClient({BTC: CROSS_UP, ETH: CROSS_UP}, {BTC: 110.0, ETH: 110.0})
     runner = _runner(tmp_path, client, (BTC, ETH))
     runner.step()
-    client.price_by_symbol[BTC] = 100.0  # below the BTC stop
+    client.price_by_symbol[BTC] = 90.0  # below the BTC stop (3x ATR)
     msg = runner.step()
     assert set(runner.trades) == {ETH}
     assert "BTC: closed BTC long (stop)" in msg

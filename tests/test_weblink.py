@@ -106,7 +106,7 @@ def test_pause_keeps_managing_position(tmp_path):
     runner.step()
     assert BTC in runner.trades
     write_pause(tmp_path, True)
-    client.price = 100.0  # below the stop
+    client.price = 90.0  # below the stop (3x ATR)
     msg = runner.step()
     assert runner.trades == {}
     assert "stop" in msg
