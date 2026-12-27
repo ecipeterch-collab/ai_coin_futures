@@ -527,6 +527,17 @@ class FuturesRunner:
             pass
         if qty <= 0:
             return "skip: position size rounds to zero"
+        if not s.dry_run:
+            get_min = getattr(self.client, "min_notional", None)
+            min_notional = get_min(symbol) if callable(get_min) else 0.0
+            notional = qty * price
+            if min_notional and notional < min_notional:
+                detail = (
+                    f"skip: notional {notional:.2f} USDT < min {min_notional:.2f} "
+                    f"(equity {equity:.2f} USDT, add funds or raise RISK_PCT)"
+                )
+                self.journal.log("warn", symbol=symbol, detail=detail)
+                return detail
         if sig.side == "long":
             stop, tp = price - sig.stop_dist, price + sig.tp_dist
         else:

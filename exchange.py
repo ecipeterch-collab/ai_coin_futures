@@ -99,6 +99,17 @@ class FuturesClient:
     def round_price(self, symbol: str, price: float) -> float:
         return float(self.ex.price_to_precision(symbol, price))
 
+    def min_notional(self, symbol: str | None = None) -> float:
+        """Minimum order notional in USDT for `symbol` (exchange MIN_NOTIONAL)."""
+        try:
+            market = self.ex.markets.get(symbol or self.settings.primary_symbol) or {}
+            minimum = ((market.get("limits") or {}).get("cost") or {}).get("min")
+            if minimum:
+                return float(minimum)
+        except Exception:
+            pass
+        return 50.0
+
     def market_entry(self, symbol: str, side: str, qty: float) -> dict:
         if side == "long":
             return self.ex.create_market_buy_order(symbol, qty)
