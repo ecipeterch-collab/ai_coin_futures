@@ -52,3 +52,29 @@ class Journal:
             except (TypeError, ValueError):
                 continue
         return total
+
+    def realized_today_net(self, day: date | None = None, *, include_dry_run: bool = False) -> float:
+        """Same-day sum of net PnL (fees/slippage deducted).
+
+        Lines written before net accounting fall back to gross pnl_usdt.
+        """
+        day = day or date.today()
+        total = 0.0
+        for e in self.read_all():
+            if e.get("event") != "close":
+                continue
+            if e.get("dry_run") and not include_dry_run:
+                continue
+            try:
+                if datetime.fromisoformat(str(e.get("ts"))).date() != day:
+                    continue
+            except ValueError:
+                continue
+            raw = e.get("net_pnl_usdt")
+            if raw is None:
+                raw = e.get("pnl_usdt")
+            try:
+                total += float(raw or 0.0)
+            except (TypeError, ValueError):
+                continue
+        return total

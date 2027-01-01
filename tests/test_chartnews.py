@@ -41,7 +41,7 @@ def _settings(**over):
     kw = dict(
         signal_mode="chartnews", dry_run=True, symbols=(BTC,),
         rsi_period=3, atr_period=3, pattern_box_n=5, pattern_pivot_n=5,
-        news_enabled=False,
+        news_enabled=False, chop_adx_min=0.0,  # chop gate covered separately
     )
     kw.update(over)
     return Settings(**kw)

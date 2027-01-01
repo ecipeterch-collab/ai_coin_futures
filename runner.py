@@ -55,6 +55,7 @@ class FuturesRunner:
         self.journal = journal or Journal(settings.journal_path)
         self.notify = notifier or Notifier.from_settings(settings)
         self.trades: dict[str, OpenTrade] = {}
+        self._cooldown_until: dict[str, float] = {}
         self.day: date = date.today()
         self.day_start_equity: float | None = None
         self.halted_notified = False
@@ -182,7 +183,28 @@ class FuturesRunner:
             bounce_rvol_min=s.pattern_bounce_rvol_min,
             rsi_period=s.rsi_period, atr_period=s.atr_period,
             stop_mult=s.stop_atr_mult, tp_mult=s.tp_atr_mult,
+            adx_min=s.chop_adx_min,
         )
+
+    def _today_opens(self) -> int:
+        """New entries logged today in the current mode (dry/live)."""
+        try:
+            events = self.journal.read_all()
+        except Exception:
+            return 0
+        count = 0
+        for e in events:
+            if e.get("event") != "open":
+                continue
+            if bool(e.get("dry_run")) != bool(self.s.dry_run):
+                continue
+            try:
+                if datetime.fromisoformat(str(e.get("ts"))).date() != self.day:
+                    continue
+            except ValueError:
+                continue
+            count += 1
+        return count
 
     def _data_dir(self):
         return self.journal.path.parent
@@ -356,10 +378,16 @@ class FuturesRunner:
             pnl = (price - trade.entry) * trade.qty
         else:
             pnl = (trade.entry - price) * trade.qty
+        notional = (trade.entry + price) * trade.qty
+        fee = notional * self.s.taker_fee_bps / 10000.0 if self.s.taker_fee_bps > 0 else 0.0
+        slip = notional * self.s.slippage_bps / 10000.0 if (self.s.dry_run and self.s.slippage_bps > 0) else 0.0
+        net = pnl - fee - slip
         if self.s.dry_run:
             self.journal.log(
                 "close", dry_run=True, symbol=symbol, side=trade.side, qty=trade.qty,
-                entry=trade.entry, exit=price, pnl_usdt=round(pnl, 4), reason=reason,
+                entry=trade.entry, exit=price, pnl_usdt=round(pnl, 4),
+                fee_usdt=round(fee, 4), slip_usdt=round(slip, 4),
+                net_pnl_usdt=round(net, 4), reason=reason,
             )
         else:
             try:
@@ -369,8 +397,13 @@ class FuturesRunner:
             self.client.market_close(symbol, trade.side, trade.qty)
             self.journal.log(
                 "close", symbol=symbol, side=trade.side, qty=trade.qty,
-                entry=trade.entry, exit=price, pnl_usdt=round(pnl, 4), reason=reason,
+                entry=trade.entry, exit=price, pnl_usdt=round(pnl, 4),
+                fee_usdt=round(fee, 4), net_pnl_usdt=round(net, 4), reason=reason,
             )
+        if self.s.exit_cooldown_min > 0 and (
+            reason == "stop" or (reason == "flip" and not self.s.flip_enabled)
+        ):
+            self._cooldown_until[symbol] = time.time() + self.s.exit_cooldown_min * 60.0
         tag = short_symbol(symbol)
         self.notify.send(f"[futures] close {tag} {trade.side} {reason} {pnl:+.2f} USDT")
         return f"closed {tag} {trade.side} ({reason}) {pnl:+.2f} USDT"
@@ -481,6 +514,13 @@ class FuturesRunner:
             return f"{tag}: paused: no new entries"
         if len(self.trades) >= max(1, int(s.max_positions)):
             return f"{tag}: max positions ({len(self.trades)}/{s.max_positions})"
+        cap = int(s.max_trades_per_day)
+        if cap > 0:
+            opens = self._today_opens()
+            if opens >= cap:
+                return f"{tag}: daily cap ({opens}/{cap})"
+        if time.time() < self._cooldown_until.get(symbol, 0.0):
+            return f"{tag}: cooling down after exit"
         if sig.side == "flat":
             return f"{tag}: flat: {sig.reason}"
         same_side = sum(1 for t in self.trades.values() if t.side == sig.side)
@@ -498,14 +538,16 @@ class FuturesRunner:
             if price >= trade.tp:
                 return self._close_now(symbol, price, "take-profit")
             if sig.side == "short":
-                return self._close_now(symbol, price, "flip") + " (short next cycle)"
+                closed = self._close_now(symbol, price, "flip")
+                return closed + (" (short next cycle)" if self.s.flip_enabled else " (no auto re-entry)")
             return f"holding long {trade.qty} @ {trade.entry} (stop {trade.stop:.1f} / tp {trade.tp:.1f})"
         if price >= trade.stop:
             return self._close_now(symbol, price, "stop")
         if price <= trade.tp:
             return self._close_now(symbol, price, "take-profit")
         if sig.side == "long":
-            return self._close_now(symbol, price, "flip") + " (long next cycle)"
+            closed = self._close_now(symbol, price, "flip")
+            return closed + (" (long next cycle)" if self.s.flip_enabled else " (no auto re-entry)")
         return f"holding short {trade.qty} @ {trade.entry} (stop {trade.stop:.1f} / tp {trade.tp:.1f})"
 
     def _enter(self, symbol: str, price: float, sig: FuturesSignal) -> str:

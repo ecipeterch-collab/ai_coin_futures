@@ -138,3 +138,22 @@ class FuturesClient:
 
     def cancel_orders(self, symbol: str | None = None):
         return self.ex.cancel_all_orders(symbol or self.settings.primary_symbol)
+
+    def income_history(self, income_type: str | None = None, days: int = 30) -> list[dict]:
+        """Binance futures income records (REALIZED_PNL, COMMISSION, FUNDING_FEE...).
+
+        Reads GET /fapi/v1/income via ccxt's implicit endpoint. Raises
+        RuntimeError when the endpoint is unavailable on this ccxt build.
+        """
+        import time as _time
+
+        endpoint = getattr(self.ex, "fapiPrivateGetIncome", None)
+        if not callable(endpoint):
+            raise RuntimeError("ccxt 빌드가 income 엔드포인트를 지원하지 않습니다.")
+        params: dict = {"limit": 1000}
+        if income_type:
+            params["incomeType"] = income_type
+        if days > 0:
+            params["startTime"] = int((_time.time() - days * 86400) * 1000)
+        rows = endpoint(params)
+        return list(rows) if isinstance(rows, list) else []

@@ -52,7 +52,7 @@ def _float(name: str, default: float) -> float:
 
 def keys_required(command: str, settings: "Settings") -> bool:
     """Whether `command` touches private endpoints (dry-run `run` doesn't)."""
-    if command in ("balance", "close"):
+    if command in ("balance", "close", "funding"):
         return True
     if command == "run":
         return not settings.dry_run
@@ -99,6 +99,12 @@ class Settings:
     margin_mode: str = "isolated"
     risk_pct: float = 1.0
     daily_loss_stop_pct: float = 3.0
+    flip_enabled: bool = False  # opposite signal closes only (no auto re-entry)
+    max_trades_per_day: int = 3  # new entries per day, 0 = unlimited
+    exit_cooldown_min: float = 60.0  # per-symbol re-entry block after stop/flip, 0 = off
+    chop_adx_min: float = 20.0  # block pattern entries below this ADX(14), 0 = off
+    taker_fee_bps: float = 5.0  # per-side fee estimate logged on every close, 0 = off
+    slippage_bps: float = 2.0  # dry-run one-way slip assumption, 0 = off
     poll_sec: int = 30
     ema_fast: int = 20
     ema_slow: int = 60
@@ -154,6 +160,12 @@ class Settings:
             margin_mode=_get("MARGIN_MODE", "isolated"),
             risk_pct=_float("RISK_PCT", 1.0),
             daily_loss_stop_pct=_float("DAILY_LOSS_STOP_PCT", 3.0),
+            flip_enabled=_bool("FLIP_ENABLED", False),
+            max_trades_per_day=_int("MAX_TRADES_PER_DAY", 3),
+            exit_cooldown_min=_float("EXIT_COOLDOWN_MIN", 60.0),
+            chop_adx_min=_float("CHOP_ADX_MIN", 20.0),
+            taker_fee_bps=_float("TAKER_FEE_BPS", 5.0),
+            slippage_bps=_float("SLIPPAGE_BPS", 2.0),
             poll_sec=_int("POLL_SEC", 30),
             ema_fast=_int("EMA_FAST", 20),
             ema_slow=_int("EMA_SLOW", 60),

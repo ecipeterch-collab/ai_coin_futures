@@ -5,6 +5,7 @@
     python main.py signal [--symbol X]   # no keys needed
     python main.py news                  # announcements + classification (no keys)
     python main.py balance               # keys needed, all symbols
+    python main.py funding [--days N]    # keys needed, income by type
     python main.py run                   # no keys in DRY_RUN=true (live public data)
     python main.py close                 # keys needed: cancel all + flatten all
     python main.py status                # runner status file (no keys, no ccxt)
@@ -142,6 +143,28 @@ def cmd_balance(client: FuturesClient, settings: Settings) -> None:
     print()
 
 
+def cmd_funding(client: FuturesClient, settings: Settings, days: int) -> None:
+    try:
+        rows = client.income_history(days=days)
+    except Exception as exc:
+        print(f"income history error: {exc}")
+        return
+    totals: dict[str, float] = {}
+    for row in rows:
+        try:
+            amount = float(row.get("income") or 0.0)
+        except (TypeError, ValueError):
+            continue
+        key = str(row.get("incomeType", "?"))
+        totals[key] = totals.get(key, 0.0) + amount
+    print(f"\n=== futures income ({days}d, {len(rows)} records) ===")
+    if not totals:
+        print("no records")
+    for kind in sorted(totals):
+        print(f"{kind:>15}: {totals[kind]:+.4f} USDT")
+    print()
+
+
 def cmd_close(client: FuturesClient, settings: Settings) -> None:
     for symbol in settings.symbols:
         try:
@@ -192,6 +215,8 @@ def main() -> None:
     price_parser = sub.add_parser("price", help="mark price (no keys)")
     price_parser.add_argument("--symbol", default=None)
     sub.add_parser("balance", help="equity + positions (keys)")
+    funding_parser = sub.add_parser("funding", help="income by type (keys)")
+    funding_parser.add_argument("--days", type=int, default=30)
     signal_parser = sub.add_parser("signal", help="current strategy signal (no keys)")
     signal_parser.add_argument("--symbol", default=None)
     news_parser = sub.add_parser("news", help="announcements + classification (no keys)")
@@ -239,6 +264,8 @@ def main() -> None:
         cmd_price(client, settings, one_symbol)
     elif args.command == "balance":
         cmd_balance(client, settings)
+    elif args.command == "funding":
+        cmd_funding(client, settings, args.days)
     elif args.command == "signal":
         cmd_signal(client, settings, one_symbol)
     elif args.command == "klines":

@@ -10,7 +10,7 @@ like cross signals (same sizing, stops, journal, Telegram).
 
 from __future__ import annotations
 
-from indicators import atr_series, rsi_series
+from indicators import adx_series, atr_series, rsi_series
 from strategy import FuturesSignal
 
 
@@ -30,8 +30,14 @@ def pattern_signal(
     atr_period: int = 14,
     stop_mult: float,
     tp_mult: float,
+    adx_period: int = 14,
+    adx_min: float = 0.0,
 ) -> FuturesSignal | None:
-    """Long/short/flat from the last bar. None when data is short."""
+    """Long/short/flat from the last bar. None when data is short.
+
+    adx_min > 0 blocks entries while trend strength is weak (chop filter).
+    Missing ADX (short history) fails open so entries are not blocked.
+    """
     need = max(box_n, pivot_n, rsi_period, atr_period) + 2
     if len(closes) < need or len(volumes) < 21:
         return None
@@ -39,6 +45,15 @@ def pattern_signal(
     rsi = rsi_series(closes[-need:], rsi_period)[-1]
     if atr is None or atr <= 0 or rsi is None:
         return None
+    if adx_min > 0:
+        window = max(need, 2 * adx_period)
+        adx = None
+        if len(closes) >= window:
+            adx = adx_series(highs[-window:], lows[-window:], closes[-window:], adx_period)[-1]
+        if adx is not None and adx < adx_min:
+            price = float(closes[-1])
+            return FuturesSignal("flat", price, atr, rsi, atr * stop_mult, atr * tp_mult,
+                                 f"chop: ADX {adx:.1f} < {adx_min:g}")
     price = float(closes[-1])
     stop_dist, tp_dist = atr * stop_mult, atr * tp_mult
     base = [float(v) for v in volumes[-21:-1]]
